@@ -539,9 +539,17 @@
         /* 狀態提示 */
         .status-message {
             display: none;
+            position: fixed;
+            left: 20px;
+            right: 20px;
+            bottom: 20px;
+            z-index: 1100;
+            max-width: 600px;
+            margin: 0 auto;
+            pointer-events: none;
+            box-shadow: 0 4px 16px rgba(0,0,0,0.25);
             padding: 14px 18px;
             border-radius: 10px;
-            margin: 18px 0;
             font-weight: bold;
             line-height: 1.6;
             animation: statusFade 0.2s ease-in-out;
@@ -1126,6 +1134,7 @@
 
     <script>
         const daysMap = ["日", "一", "二", "三", "四", "五", "六"];
+        const STORAGE_KEY = "bandDutySchedule";
 
         function updateEmptyState() {
             const tbody = document.querySelector("#scheduleTable tbody");
@@ -1167,7 +1176,44 @@
         window.addEventListener("DOMContentLoaded", function () {
             initDefaultDates();
             updateEmptyState();
+            restoreTable();
+            document.querySelector("#scheduleTable tbody").addEventListener("input", saveTable);
         });
+
+        function getTableRows() {
+            return Array.from(document.querySelectorAll("#scheduleTable tbody tr")).map(function (row) {
+                const inputs = row.querySelectorAll("input");
+                return {
+                    date: row.getAttribute("data-date"),
+                    activity: inputs[1].value.trim(),
+                    time: inputs[2].value.trim()
+                };
+            });
+        }
+
+        // 瀏覽器可能停用 localStorage，此時僅失去自動保存，不影響其他功能
+        function saveTable() {
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(getTableRows()));
+            } catch (err) {
+                console.warn("無法自動保存表格", err);
+            }
+        }
+
+        function restoreTable() {
+            try {
+                const rows = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+                rows.forEach(function (r) {
+                    insertRow(parseLocalDate(r.date), r.activity, r.time);
+                });
+
+                if (rows.length > 0) {
+                    showStatusMessage(`已還原上次的表格，共 ${rows.length} 筆。`, "success");
+                }
+            } catch (err) {
+                console.warn("無法還原表格", err);
+            }
+        }
 
         function initDefaultDates() {
             const today = new Date();
@@ -1357,12 +1403,16 @@
 
             const count = generateSemester(mode);
 
+            if (count === null) {
+                return;
+            }
+
             if (count > 0) {
                 const label = mode === "All" ? "完整值班表" : mode === "AB" ? "A/B 團表" : "絲竹團表";
                 showStatusMessage(`✅ 已產生 ${label}，共 ${count} 筆。請往下檢查日期與活動內容。`, "success");
                 scrollToTable();
             } else {
-                showStatusMessage("沒有產生任何資料。請確認日期區間與星期勾選。", "warning");
+                showStatusMessage("沒有產生任何資料，原本表格未變動。請確認日期區間與星期勾選。", "warning");
             }
         }
 
@@ -1373,7 +1423,7 @@
 
             if (!start || !end) {
                 showStatusMessage("請先設定學期區間。", "error");
-                return 0;
+                return null;
             }
 
             const startDate = parseLocalDate(start);
@@ -1381,10 +1431,8 @@
 
             if (startDate > endDate) {
                 showStatusMessage("學期開始日期不可晚於結束日期。", "error");
-                return 0;
+                return null;
             }
-
-            tbody.innerHTML = "";
 
             const abDays = getSelectedDays("daysAB");
             const abTime = document.getElementById("timeAB").value.trim();
@@ -1396,7 +1444,7 @@
             const silkTime = document.getElementById("timeSilk").value.trim();
             const silkText = document.getElementById("txtSilk").value.trim();
 
-            let count = 0;
+            const newRows = [];
             const current = new Date(startDate);
 
             while (current <= endDate) {
@@ -1414,25 +1462,33 @@
                             activity = abTextThu;
                         }
 
-                        insertRow(current, activity, abTime);
-                        count++;
+                        newRows.push([new Date(current), activity, abTime]);
                     }
                 }
 
                 if (mode === "Silk" || mode === "All") {
                     if (silkDays.includes(day)) {
-                        insertRow(current, silkText, silkTime);
-                        count++;
+                        newRows.push([new Date(current), silkText, silkTime]);
                     }
                 }
 
                 current.setDate(current.getDate() + 1);
             }
 
+            if (newRows.length === 0) {
+                return 0;
+            }
+
+            tbody.innerHTML = "";
+            newRows.forEach(function (r) {
+                insertRow(r[0], r[1], r[2]);
+            });
+
             sortTable();
             updateEmptyState();
+            saveTable();
 
-            return count;
+            return newRows.length;
         }
 
         function addTrainingBatch() {
@@ -1469,15 +1525,23 @@
                 return;
             }
 
+            const rowKey = (date, activity, time) => [date, activity, time].join("\t");
+            const existing = new Set(getTableRows().map(r => rowKey(r.date, r.activity, r.time)));
+
             let count = 0;
+            let skipped = 0;
             const current = new Date(startDate);
 
             while (current <= endDate) {
                 const day = current.getDay();
 
                 if (selectedDays.includes(day)) {
-                    insertRow(current, name, time);
-                    count++;
+                    if (existing.has(rowKey(formatDate(current), name, time))) {
+                        skipped++;
+                    } else {
+                        insertRow(current, name, time);
+                        count++;
+                    }
                 }
 
                 current.setDate(current.getDate() + 1);
@@ -1485,10 +1549,14 @@
 
             sortTable();
             updateEmptyState();
+            saveTable();
 
             if (count > 0) {
-                showStatusMessage(`✅ 已加入訓練日程，共 ${count} 筆，並依日期排序完成。`, "success");
+                const skippedText = skipped > 0 ? `（略過 ${skipped} 筆重複）` : "";
+                showStatusMessage(`✅ 已加入訓練日程，共 ${count} 筆${skippedText}，並依日期排序完成。`, "success");
                 scrollToTable();
+            } else if (skipped > 0) {
+                showStatusMessage(`這 ${skipped} 筆訓練日程已在表格中，未重複加入。`, "warning");
             } else {
                 showStatusMessage("沒有符合條件的訓練日期，請確認日期與星期勾選。", "warning");
             }
@@ -1510,7 +1578,7 @@
                     <button class="icon-btn del-btn" onclick="removeRow(this)" data-tooltip="刪除此列">×</button>
                 </td>
                 <td data-tooltip="可直接修改日期">
-                    <input type="date" class="editable-cell date-cell" value="${escapeAttr(isoDate)}" onchange="updateRowDate(this)">
+                    <input type="date" class="editable-cell date-cell" value="${escapeAttr(isoDate)}" onblur="updateRowDate(this)">
                 </td>
                 <td>
                     <span class="day-text">${escapeHtml(dayText)}</span>
@@ -1541,34 +1609,41 @@
             const currentDate = parseLocalDate(currentDateStr);
 
             insertRow(currentDate, "", "", currentRow);
+            saveTable();
             showStatusMessage("已在該列下方新增一列空白資料。", "success");
         }
 
         function removeRow(btn) {
             btn.closest("tr").remove();
             updateEmptyState();
+            saveTable();
             showStatusMessage("已刪除該列。", "success");
         }
 
         function updateRowDate(input) {
-            if (!input.value) {
-                showStatusMessage("日期不可為空。", "error");
-                return;
-            }
-
-            const date = parseLocalDate(input.value);
-
-            if (isNaN(date.getTime())) {
-                showStatusMessage("日期格式不正確。", "error");
-                return;
-            }
-
             const row = input.closest("tr");
+            const previous = row.getAttribute("data-date");
+
+            if (input.value === previous) {
+                return;
+            }
+
+            // 空白或年份未輸入完整（例如 0002 年）時，還原為原本日期
+            const date = parseLocalDate(input.value);
+            const year = Number(input.value.split("-")[0]);
+
+            if (!input.value || year < 2000 || year > 2100) {
+                input.value = previous;
+                showStatusMessage("日期空白或年份不正確，已還原為原本日期。", "error");
+                return;
+            }
+
             row.setAttribute("data-date", input.value);
             row.querySelector(".day-text").innerText = daysMap[date.getDay()];
 
             sortTable();
             updateEmptyState();
+            saveTable();
             showStatusMessage("日期已更新，並已重新排序。", "success");
         }
 
@@ -1609,6 +1684,7 @@
 
             tbody.innerHTML = "";
             updateEmptyState();
+            saveTable();
             showStatusMessage("已清空全部資料。", "success");
         }
 
@@ -1621,6 +1697,8 @@
                 return;
             }
 
+            // 手機點按鈕時日期欄可能仍在編輯，先讓它完成驗證與排序
+            document.activeElement.blur();
             sortTable();
 
             const output = [];
@@ -1641,7 +1719,7 @@
 
                     if (idx === 0 && input && input.type === "date") {
                         const d = parseLocalDate(input.value);
-                        return `${d.getMonth() + 1}/${d.getDate()}`;
+                        return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
                     }
 
                     if (input) {
