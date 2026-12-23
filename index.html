@@ -584,6 +584,25 @@
             border-left: 5px solid #f44336;
         }
 
+        /* 學校行事曆 */
+        .calendar-info {
+            text-align: center;
+            color: #555;
+            font-size: 0.95em;
+            line-height: 1.7;
+            margin-bottom: 12px;
+        }
+
+        .row-note {
+            font-size: 13px;
+            font-weight: bold;
+            color: #e65100;
+        }
+
+        .row-note.holiday {
+            color: #c62828;
+        }
+
         /* 工具列 */
         .toolbar {
             display: flex;
@@ -862,7 +881,7 @@
             <li>先按「上學期」或「下學期」，確認日期區間。</li>
             <li>確認 A/B 團與絲竹團的星期、活動內容、時間。</li>
             <li>按下 <strong>「✅ 產生完整值班表」</strong>。</li>
-            <li>檢查表格，刪除國定假日、比賽日、校際交流日等不需要值班的日期。</li>
+            <li>檢查表格：學校行事曆上的放假日會自動跳過，評量與大型活動會標示在該列，請自行決定是否刪除。</li>
             <li>按 <strong>「📋 複製表格到 Google Sheet」</strong>，到共用表格貼上。</li>
         </ol>
 
@@ -883,7 +902,8 @@
 
         <div class="alert-box">
             <strong style="color:#d32f2f;">⚠️ 重要提醒：</strong><br>
-            本工具不會自動連動國定假日、學校行事曆、比賽日或特殊活動日。<br>
+            放假日依國語實小公開行事曆判斷，學校未登錄的假日（例如部分國定假日補假）、比賽日或校際交流日不會自動跳過。<br>
+            加入訓練日程時，放假日只會標示，不會跳過。<br>
             產生表格後，請務必自行檢查並手動刪除或修改。
         </div>
     </div>
@@ -1080,7 +1100,12 @@
         </div>
 
         <div class="table-reminder">
-            ⚠️ 請記得手動調整國定假日、學校活動、校際交流、段考或比賽日。
+            ⚠️ 行事曆可能有遺漏，請記得檢查國定假日補假、學校活動、校際交流、段考或比賽日。
+        </div>
+
+        <div class="calendar-info">
+            <div id="calendarStatus">📅 正在載入學校行事曆…</div>
+            <div id="skippedHolidays"></div>
         </div>
 
         <div class="toolbar">
@@ -1135,6 +1160,11 @@
     <script>
         const daysMap = ["日", "一", "二", "三", "四", "五", "六"];
         const STORAGE_KEY = "bandDutySchedule";
+        // 由 GitHub Actions 每日更新，見 scripts/update_calendar.py
+        const CALENDAR_URL = "https://raw.githubusercontent.com/cormort/Band-Duty-Scheduler/main/calendar.json";
+
+        let calendarEvents = [];
+        let calendarReady;
 
         function updateEmptyState() {
             const tbody = document.querySelector("#scheduleTable tbody");
@@ -1177,6 +1207,7 @@
             initDefaultDates();
             updateEmptyState();
             restoreTable();
+            calendarReady = loadCalendar();
             document.querySelector("#scheduleTable tbody").addEventListener("input", saveTable);
         });
 
@@ -1213,6 +1244,41 @@
             } catch (err) {
                 console.warn("無法還原表格", err);
             }
+        }
+
+        async function loadCalendar() {
+            const status = document.getElementById("calendarStatus");
+
+            try {
+                const response = await fetch(CALENDAR_URL, { signal: AbortSignal.timeout(8000) });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+
+                const calendar = await response.json();
+                calendarEvents = calendar.events;
+                status.innerText = `📅 已套用國語實小行事曆（${calendar.start} 至 ${calendar.end}），範圍外的日期請自行檢查。`;
+                document.querySelectorAll("#scheduleTable tbody tr").forEach(updateRowNote);
+            } catch (err) {
+                console.warn("無法載入學校行事曆", err);
+                status.innerText = "⚠️ 無法載入學校行事曆，放假日不會自動跳過，請自行檢查。";
+            }
+        }
+
+        function updateRowNote(row) {
+            const events = calendarEvents.filter(e => e.date === row.getAttribute("data-date"));
+            const note = row.querySelector(".row-note");
+            note.innerText = events.map(e => e.title).join("、");
+            note.classList.toggle("holiday", events.some(e => e.type === "holiday"));
+        }
+
+        function showSkippedHolidays(holidays) {
+            const list = holidays.map(function (e) {
+                const d = parseLocalDate(e.date);
+                return `${d.getMonth() + 1}/${d.getDate()}（${daysMap[d.getDay()]}）${e.title}`;
+            });
+            document.getElementById("skippedHolidays").innerText =
+                list.length > 0 ? `已跳過放假日：${list.join("、")}` : "";
         }
 
         function initDefaultDates() {
@@ -1387,7 +1453,7 @@
             });
         }
 
-        function confirmGenerateSemester(mode) {
+        async function confirmGenerateSemester(mode) {
             const tbody = document.querySelector("#scheduleTable tbody");
 
             if (tbody.rows.length > 0) {
@@ -1401,6 +1467,7 @@
                 }
             }
 
+            await calendarReady;
             const count = generateSemester(mode);
 
             if (count === null) {
@@ -1445,10 +1512,19 @@
             const silkText = document.getElementById("txtSilk").value.trim();
 
             const newRows = [];
+            const skippedHolidays = [];
             const current = new Date(startDate);
 
             while (current <= endDate) {
                 const day = current.getDay();
+                const isPracticeDay = (mode !== "Silk" && abDays.includes(day)) || (mode !== "AB" && silkDays.includes(day));
+                const holiday = calendarEvents.find(e => e.type === "holiday" && e.date === formatDate(current));
+
+                if (isPracticeDay && holiday) {
+                    skippedHolidays.push(holiday);
+                    current.setDate(current.getDate() + 1);
+                    continue;
+                }
 
                 if (mode === "AB" || mode === "All") {
                     if (abDays.includes(day)) {
@@ -1483,6 +1559,7 @@
             newRows.forEach(function (r) {
                 insertRow(r[0], r[1], r[2]);
             });
+            showSkippedHolidays(skippedHolidays);
 
             sortTable();
             updateEmptyState();
@@ -1585,6 +1662,7 @@
                 </td>
                 <td data-tooltip="可輸入或選擇預設活動">
                     <input class="editable-cell" list="activityOptions" value="${escapeAttr(activity)}" placeholder="輸入活動">
+                    <div class="row-note"></div>
                 </td>
                 <td data-tooltip="可修改時間">
                     <input class="editable-cell" value="${escapeAttr(time)}" placeholder="例如 16:00~18:30">
@@ -1600,6 +1678,7 @@
                 tbody.appendChild(row);
             }
 
+            updateRowNote(row);
             updateEmptyState();
         }
 
@@ -1640,6 +1719,7 @@
 
             row.setAttribute("data-date", input.value);
             row.querySelector(".day-text").innerText = daysMap[date.getDay()];
+            updateRowNote(row);
 
             sortTable();
             updateEmptyState();
@@ -1685,6 +1765,7 @@
             tbody.innerHTML = "";
             updateEmptyState();
             saveTable();
+            showSkippedHolidays([]);
             showStatusMessage("已清空全部資料。", "success");
         }
 

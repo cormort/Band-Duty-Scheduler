@@ -1,0 +1,30 @@
+name: 更新學校行事曆
+
+on:
+  schedule:
+    - cron: "17 20 * * *" # 台灣時間每天 04:17
+  workflow_dispatch:
+  push:
+    paths:
+      - scripts/update_calendar.py
+      - .github/workflows/update-calendar.yml
+
+permissions:
+  contents: write
+
+concurrency: update-calendar-${{ github.ref }}
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 scripts/update_calendar.py
+      - name: 有變動才提交
+        run: |
+          git add calendar.json
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: 更新學校行事曆"
+          git push
