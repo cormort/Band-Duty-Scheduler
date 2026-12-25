@@ -3,11 +3,6 @@
  "end": "2027-06-30",
  "events": [
   {
-   "date": "2026-12-25",
-   "title": "行憲紀念日放假一天",
-   "type": "holiday"
-  },
-  {
    "date": "2027-01-01",
    "title": "元旦放假一天",
    "type": "holiday"
